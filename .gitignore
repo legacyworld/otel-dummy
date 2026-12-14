@@ -2,3 +2,5 @@
 __pycache__/
 control.json
 control.json.tmp
+logs/
+*.log

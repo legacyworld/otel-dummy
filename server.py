@@ -11,8 +11,12 @@ import secrets
 import string
 import time
 import logging
-import subprocess
 import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lib import envconf  # noqa: E402
 
 app = FastAPI(title="Mock Remediation API")
 
@@ -23,41 +27,17 @@ logging.basicConfig(
 
 start_time = time.time()
 
-ENV_FILE = "/home/elastic/.k8s-vm-env"
-
-
-def load_env():
-    """Source ENV_FILE (same as generate_basic.py) and return ELASTICSEARCH_* / KIBANA_* vars."""
-    env = {}
-    if os.path.exists(ENV_FILE):
-        r = subprocess.run(
-            ["bash", "-c", 'set -a; . "$1"; set +a; env -0', "bash", ENV_FILE],
-            capture_output=True, check=False,
-        )
-        if r.returncode != 0:
-            raise RuntimeError(f"failed to source {ENV_FILE}: {r.stderr.decode().strip()}")
-        for item in r.stdout.split(b"\0"):
-            k, sep, v = item.decode().partition("=")
-            if sep and (k.startswith("ELASTICSEARCH_") or k.startswith("KIBANA_")):
-                env[k] = v
-    for k in ("KIBANA_URL", "ELASTICSEARCH_AUTH_BASE64"):
-        if not env.get(k):
-            raise RuntimeError(f"{k} is not set ({ENV_FILE})")
-    return env
-
 
 def resume_workflow(execution_id: str, input_data: dict) -> dict:
     """Resume a workflow execution paused at a waitForInput step."""
-    env = load_env()
-    scheme = env.get("ELASTICSEARCH_AUTH_SCHEME") or "Basic"
-    key = env["ELASTICSEARCH_AUTH_BASE64"].strip()
-    url = f"{env['KIBANA_URL'].rstrip('/')}/api/workflows/executions/{execution_id}/resume"
+    env = envconf.load_env()
+    url = f"{env['KIBANA_URL']}/api/workflows/executions/{execution_id}/resume"
     req = urllib.request.Request(
         url,
         data=json.dumps({"input": input_data}).encode(),
         method="POST",
         headers={
-            "Authorization": f"{scheme} {key}",
+            "Authorization": env["AUTH_HEADER"],
             "kbn-xsrf": "true",
             "Content-Type": "application/json",
         },

@@ -1,32 +1,21 @@
 #!/usr/bin/env bash
 # 過去対応事例インデックス(past-incidents)の作成とサンプルデータ投入
-# 接続設定は generate_basic.py と同じ: /home/elastic/.k8s-vm-env を source して読み込む
-#   ELASTICSEARCH_URL          https://<host>:443
-#   ELASTICSEARCH_AUTH_BASE64  base64 認証情報
-#   ELASTICSEARCH_AUTH_SCHEME  任意。"Basic"(既定) または "ApiKey"
+# 接続設定は lib/env.sh が環境(Instruqt / 通常の Elastic Cloud)に応じて自動で読み込む
 # 使い方: [RECREATE=1] [INDEX=past-incidents] ./create_past_incidents.sh
 set -euo pipefail
 
-ENV_FILE="/home/elastic/.k8s-vm-env"
-# 呼び出し元の環境変数は参照しない(generate_basic.py と同じ挙動)
-unset ELASTICSEARCH_URL ELASTICSEARCH_AUTH_BASE64 ELASTICSEARCH_AUTH_SCHEME
-if [ -f "${ENV_FILE}" ]; then
-  set -a; . "${ENV_FILE}"; set +a
-fi
-: "${ELASTICSEARCH_URL:?ELASTICSEARCH_URL is not set (${ENV_FILE})}"
-: "${ELASTICSEARCH_AUTH_BASE64:?ELASTICSEARCH_AUTH_BASE64 is not set (${ENV_FILE})}"
-AUTH_SCHEME="${ELASTICSEARCH_AUTH_SCHEME:-Basic}"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "${DIR}/lib/http.sh"
 INDEX="${INDEX:-past-incidents}"
 
-es() { curl -sS -H "Authorization: ${AUTH_SCHEME} ${ELASTICSEARCH_AUTH_BASE64}" -H "Content-Type: application/json" "$@"; }
 
 if [ "${RECREATE:-0}" = "1" ]; then
   echo "== delete index: ${INDEX}"
-  es -X DELETE "${ELASTICSEARCH_URL}/${INDEX}"; echo
+  es -X DELETE "${ES_URL}/${INDEX}"; echo
 fi
 
 echo "== create index: ${INDEX}"
-es -X PUT "${ELASTICSEARCH_URL}/${INDEX}" -d '{
+es -X PUT "${ES_URL}/${INDEX}" -d '{
   "mappings": {
     "properties": {
       "incident_id":        { "type": "keyword" },
@@ -58,7 +47,7 @@ es -X PUT "${ELASTICSEARCH_URL}/${INDEX}" -d '{
 echo
 
 echo "== bulk insert sample incidents"
-es -X POST "${ELASTICSEARCH_URL}/${INDEX}/_bulk?refresh=wait_for" --data-binary @- <<'EOF'
+es -X POST "${ES_URL}/${INDEX}/_bulk?refresh=wait_for" --data-binary @- <<'EOF'
 {"index":{"_id":"INC-0001"}}
 {"incident_id":"INC-0001","title":"test-card-service レイテンシ上昇 (Redis ホスト CPU 飽和)","occurred_at":"2026-10-20T03:10:00Z","resolved_at":"2026-10-20T03:40:00Z","severity":"high","service_name":"test-card-service","affected_hosts":["sample-otel-demo-redis"],"symptom":"test-card-service の平均トランザクション時間が約5.7msから数百msへ急上昇。エラー率は0%で性能劣化のみ。Redis SETEX スパンが処理時間の約90%を占有。","root_cause":"Redis ホスト上でバックアップスクリプト (/opt/backup/nightly_backup.sh: tar | gzip -9) が業務時間帯に実行され、CPU競合により Redis の SETEX コマンド処理が遅延した。","root_cause_category":"cpu-saturation","evidence":"Redisホストの CPU 使用率が約68%まで上昇。プロセス一覧で tar / gzip -9 (親: nightly_backup.sh) が CPU を占有。syslog に 'CRON (root) CMD (/opt/backup/nightly_backup.sh)' と 'starting full backup' を検出。スパイク時間帯と一致。","resolution":"Redis ホスト上のバックアッププロセス (nightly_backup.sh / tar / gzip) を kill。Redis SETEX 遅延と test-card-service のレイテンシが基準値に復帰したことを確認。","prevention":"Redis ホストの CPU 使用率アラート(50%超)を追加。バックアップ処理を Redis ホストから分離(レプリカ側で実行)し、実行時間帯とCPU優先度(nice/ionice)を制限。","resolved_by":"sre-team","tags":["redis","cpu","backup","latency","apm"],"remediation_available":true,"remediation_workflow":"remediation-with-approval","remediation_action":"kill_backup_processes","remediation_command":"pkill -f nightly_backup.sh; pkill -x tar; pkill -x gzip","remediation_endpoint":"POST /remediate_service","approval_required":true,"remediation_description":"承認システム(server.py)に承認依頼(POST /approval_requests)を登録し、承認後に POST /remediate_service で CPU 負荷プロセスを停止する。workflow: remediation-with-approval"}
 {"index":{"_id":"INC-0002"}}

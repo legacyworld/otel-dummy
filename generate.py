@@ -22,6 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from lib import envconf  # noqa: E402
 
 # ---------------------------------------------------------------- constants
 HOSTS = {
@@ -935,12 +937,12 @@ class Generator:
 
 # ------------------------------------------------------------------- client
 class ES:
-    def __init__(self, url, key):
-        self.url, self.key = url.rstrip("/"), key
+    def __init__(self, url, auth_header):
+        self.url, self.auth = url.rstrip("/"), auth_header
 
     def req(self, method, path, body=None, raw=None, gz=False, retries=4):
         data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-        headers = {"Authorization": "ApiKey " + self.key, "Content-Type": "application/x-ndjson" if raw is not None else "application/json"}
+        headers = {"Authorization": self.auth, "Content-Type": "application/x-ndjson" if raw is not None else "application/json"}
         if gz and data:
             data, headers["Content-Encoding"] = gzip.compress(data), "gzip"
         for a in range(retries):
@@ -987,19 +989,6 @@ def index_all(es, sink, pool, size=3000):
             errs[k] += v
         sample.update(smp)
     return len(jobs), ok, errs, sample
-
-
-def load_env():
-    env = {}
-    p = os.path.join(HERE, ".env")
-    if os.path.exists(p):
-        for line in open(p):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                env[k.strip()] = v.strip()
-    env.update({k: v for k, v in os.environ.items() if k.startswith("ELASTIC_") or k.startswith("KIBANA_")})
-    return env
 
 
 def parse_load(s):
@@ -1064,12 +1053,12 @@ def main():
     if a.dry_run:
         return
 
-    env = load_env()
-    for k in ("ELASTIC_URL", "ELASTIC_API_KEY"):
-        if not env.get(k):
-            raise SystemExit("%s is not set (.env or environment)" % k)
-    es = ES(env["ELASTIC_URL"], env["ELASTIC_API_KEY"])
-    print("\ntarget:", env["ELASTIC_URL"])
+    try:
+        env = envconf.load_env()
+    except RuntimeError as e:
+        raise SystemExit(str(e))
+    es = ES(env["ES_URL"], env["AUTH_HEADER"])
+    print("\ntarget:", env["ES_URL"])
     if not a.no_reset:
         for s in sorted(sink.lines):
             if es.req("GET", "/_data_stream/" + s) is not None:

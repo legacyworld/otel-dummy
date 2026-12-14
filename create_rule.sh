@@ -6,12 +6,12 @@ set -Eeuo pipefail
 # Configuration
 # ============================================================
 
-ENV_FILE="/home/elastic/.k8s-vm-env"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RULE_NAME="Elasticsearch query rule"
 MAX_RETRIES=5
 RETRY_INTERVAL=5
 
-LOG_FILE="/home/elastic/create_observability_rule.log"
+LOG_FILE="${LOG_FILE:-${DIR}/create_rule.log}"
 
 # ============================================================
 # Logging
@@ -27,27 +27,12 @@ log() {
 # Load environment
 # ============================================================
 
-log "[INFO] Loading environment: $ENV_FILE"
-
-if [[ ! -r "$ENV_FILE" ]]; then
-    log "[ERROR] Environment file not found or unreadable."
-    exit 1
-fi
-
-set -a
-source "$ENV_FILE"
-set +a
-
-: "${KIBANA_URL:?KIBANA_URL is not defined}"
-: "${ELASTICSEARCH_AUTH_BASE64:?ELASTICSEARCH_AUTH_BASE64 is not defined}"
-
-KIBANA_URL="${KIBANA_URL%/}"
-AUTH_BASE64=$(printf '%s' "$ELASTICSEARCH_AUTH_BASE64" | tr -d '\r\n')
+. "${DIR}/lib/env.sh"
 
 RULE_API="${KIBANA_URL}/api/alerting/rule"
 FIND_API="${KIBANA_URL}/api/alerting/rules/_find"
 
-log "[INFO] Kibana URL: $KIBANA_URL"
+log "[INFO] Kibana URL: $KIBANA_URL (profile: $ENV_PROFILE)"
 
 # ============================================================
 # Dependencies
@@ -72,7 +57,7 @@ trap 'rm -f "$RESPONSE_FILE"' EXIT
 # ============================================================
 
 HEADERS=(
-    -H "Authorization: Basic ${AUTH_BASE64}"
+    -H "Authorization: ${AUTH_HEADER}"
     -H "kbn-xsrf: true"
     -H "Content-Type: application/json"
 )

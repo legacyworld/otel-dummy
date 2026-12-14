@@ -11,12 +11,34 @@
 | `cmdb.py` | ダミー CMDB(CI と依存関係)を `cmdb-ci` / `cmdb-relationships` に投入 |
 | `scenario.json` | トラフィック量・平常時 CPU・CPU 負荷シナリオ・CPU→レイテンシ対応表 |
 | `metric_types.json` | メトリクス名ごとの ES フィールド型(元クラスタのマッピングから抽出)。**削除しないこと** |
-| `.env` / `.env.example` | 接続情報(`.env` は git 管理外) |
+| `lib/env.sh` / `lib/envconf.py` / `lib/http.sh` | 接続設定の唯一のローダ(Instruqt / 通常の Elastic Cloud の違いをここで吸収) |
+| `start.sh` / `stop.sh` | generate.py・承認UI(server.py)・ルール/過去事例/エージェント作成を一括で起動/停止 |
+| `instruqt/setup.sh` | Instruqt の起動スクリプト(clone して `start.sh` を実行するだけ) |
+| `create_rule.sh` / `create_past_incidents.sh` / `create_agents.sh` | Elastic 側の設定(いずれも冪等) |
+| `.env.example` | 通常の Elastic Cloud 用の接続情報(`.env` は git 管理外) |
 
-## 使い方
+## 接続設定
+
+各スクリプトは `lib/env.sh` 経由で `ES_URL` / `KIBANA_URL` / `AUTH_HEADER` の3変数だけを使います。
+
+| 環境 | 判定 | 読み込む値 |
+|---|---|---|
+| Instruqt | `/home/elastic/.k8s-vm-env` が存在する | `ELASTICSEARCH_URL` / `KIBANA_URL` / `ELASTICSEARCH_AUTH_BASE64`(`Basic`) |
+| 通常の Elastic Cloud | 上記が無い | `.env` の `ELASTIC_URL` / `KIBANA_URL` / `ELASTIC_API_KEY`(`ApiKey`) |
+
+`ENV_PROFILE=instruqt|cloud` で明示指定もできます。
+
+## 一括起動
 
 ```bash
-cp .env.example .env            # ELASTIC_URL / ELASTIC_API_KEY を設定
+./start.sh   # 要: fastapi / uvicorn(無ければ INSTALL_DEPS=1 ./start.sh)。ログは logs/
+./stop.sh
+```
+
+## 使い方(個別実行)
+
+```bash
+cp .env.example .env            # ELASTIC_URL / KIBANA_URL / ELASTIC_API_KEY を設定
 python3 generate.py --dry-run   # クラスタに触れず、CPU と遅延の対応表・件数だけ確認
 python3 generate.py             # 既存データを削除 → 直近 115 分を投入 → 以降 10 秒ごとに現在時刻のデータを投入し続ける(Ctrl-C で停止)
 ```

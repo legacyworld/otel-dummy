@@ -5,33 +5,20 @@
 #   - スキル rca-lite + エージェント rca_agent                  (check_infra の結果を踏まえてRCAを行う)
 #   - ES|QL ツール infra_host_log_inventory / infra_host_process_logs / infra_host_top_processes + エージェント check_process_log
 #                                                              (CPU上位プロセスをメトリクスで特定し、そのログで裏付けを取る)
-# 接続設定は generate_basic.py と同じ: /home/elastic/.k8s-vm-env を source して読み込む
-#   KIBANA_URL                 https://<host>
-#   ELASTICSEARCH_AUTH_BASE64  base64 認証情報
-#   ELASTICSEARCH_AUTH_SCHEME  任意。"Basic"(既定) または "ApiKey"
+# 接続設定は lib/env.sh が環境(Instruqt / 通常の Elastic Cloud)に応じて自動で読み込む
 # 使い方: [INFRA_SKILL_ID=..] [INFRA_AGENT_ID=..] [RCA_SKILL_ID=..] [RCA_AGENT_ID=..] [PROCESS_LOG_AGENT_ID=..] ./create_agents.sh
 # 前提: スキルが参照する observability.* ツールが Kibana(Observability)で利用可能であること
 set -euo pipefail
 
-ENV_FILE="/home/elastic/.k8s-vm-env"
-# 呼び出し元の環境変数は参照しない(generate_basic.py と同じ挙動)
-unset KIBANA_URL ELASTICSEARCH_AUTH_BASE64 ELASTICSEARCH_AUTH_SCHEME
-if [ -f "${ENV_FILE}" ]; then
-  set -a; . "${ENV_FILE}"; set +a
-fi
-: "${KIBANA_URL:?KIBANA_URL is not set (${ENV_FILE})}"
-: "${ELASTICSEARCH_AUTH_BASE64:?ELASTICSEARCH_AUTH_BASE64 is not set (${ENV_FILE})}"
-AUTH_SCHEME="${ELASTICSEARCH_AUTH_SCHEME:-Basic}"
-AUTH_BASE64=$(printf '%s' "${ELASTICSEARCH_AUTH_BASE64}" | tr -d '\r\n')
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "${DIR}/lib/http.sh"
 INFRA_SKILL_ID="${INFRA_SKILL_ID:-service-infra-lookup}"
 INFRA_AGENT_ID="${INFRA_AGENT_ID:-check_infra}"
 RCA_SKILL_ID="${RCA_SKILL_ID:-rca-lite}"
 RCA_AGENT_ID="${RCA_AGENT_ID:-rca_agent}"
 PROCESS_LOG_AGENT_ID="${PROCESS_LOG_AGENT_ID:-check_process_log}"
 export INFRA_SKILL_ID INFRA_AGENT_ID RCA_SKILL_ID RCA_AGENT_ID PROCESS_LOG_AGENT_ID
-BASE="${KIBANA_URL%/}/api/agent_builder"
-
-kb() { curl -sS -H "Authorization: ${AUTH_SCHEME} ${AUTH_BASE64}" -H "kbn-xsrf: true" -H "Content-Type: application/json" "$@"; }
+BASE="${KIBANA_URL}/api/agent_builder"
 
 # 存在すれば PUT(id なし)、なければ POST(id 付き)で作成する
 # usage: upsert <tools|skills|agents> <id>   (本文 JSON は標準入力、id なし)
