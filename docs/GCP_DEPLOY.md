@@ -67,4 +67,6 @@ curl -s localhost:3000/health        # /health は認証なし
 ```
 - `Type=oneshot` のため、generate.py / uvicorn が落ちても自動再起動はしない。その場合は `restart` する。
 - `.env` を差し替えたら `sudo systemctl restart otel-dummy`。
+- 古いアラートを消してルールを作り直す(v2 のみ): `sudo -u otel RESET_ALERTS=1 bash /opt/otel-dummy/create_rule.sh`
+  (ルールを無効化 → そのルールのアラートを削除 → 元の有効/無効に戻す。`DRY_RUN=1` で事前確認できる)
 - 片付け: `cd gcp && terraform destroy`。

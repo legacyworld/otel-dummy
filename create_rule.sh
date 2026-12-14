@@ -7,6 +7,7 @@
 #
 # v2 で作成するときは、同名のクラシックルールとそのアラートを先に削除する(CLEANUP_CLASSIC=0 で抑止)。
 #   DRY_RUN=1   何も変更せず、実行する内容だけ表示する
+#   RESET_ALERTS=1  (v2 のみ)ルールを一旦無効化し、そのルールの既存アラート(.rule-events-*)を削除してから、元の有効/無効状態に戻す(既定 0 = 何もしない)
 #   RULE_ENABLED=true|false  ルールの有効/無効を指定する。未指定なら、新規作成は false(Instruqt のチャレンジで有効化する運用に合わせている)、
 #                            既存ルールの更新時は現在の状態を維持する
 # 接続設定は lib/env.sh が環境(Instruqt / 通常の Elastic Cloud)に応じて自動で読み込む。
@@ -17,6 +18,7 @@ RULES_DIR="${DIR}/rules"
 RULE_MODE="${RULE_MODE:-auto}"
 CLEANUP_CLASSIC="${CLEANUP_CLASSIC:-1}"
 DRY_RUN="${DRY_RUN:-0}"
+RESET_ALERTS="${RESET_ALERTS:-0}"
 RULE_ENABLED="${RULE_ENABLED:-}"   # 空: 新規は false、既存ルールは現在の有効状態を維持
 RULE_V2_ID="${RULE_V2_ID:-service-latency-change-detection}"
 POLICY_V2_ID="${POLICY_V2_ID:-service-latency-change-rca-workflow}"
@@ -99,6 +101,17 @@ upsert_v2() {  # upsert_v2 <path> <id> <body-file>
     log "[SUCCESS] ${path}/${id}"
 }
 
+# v2 ルールの既存アラート(.rule-events-* の type=alert)を削除する
+reset_v2_alerts() {
+    local st q
+    q=$(mktemp); jq -n --arg id "$RULE_V2_ID" '{query:{term:{"rule.id":$id}}}' > "$q"
+    if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would delete alert events of rule ${RULE_V2_ID} from .rule-events-*"; rm -f "$q"; return 0; fi
+    st=$(http es POST "${ES_URL}/.rule-events*/_delete_by_query?conflicts=proceed&refresh=true" "$q")
+    rm -f "$q"
+    if is2xx "$st"; then log "[INFO] deleted $(jq -r '.deleted' "$RESPONSE_FILE") alert event(s) of rule ${RULE_V2_ID}"
+    else log "[WARN] alert event deletion failed (HTTP $st): $(head -c 300 "$RESPONSE_FILE")"; fi
+}
+
 create_v2() {
     [[ "$CLEANUP_CLASSIC" == 1 ]] && cleanup_classic
     local pol rule en="$RULE_ENABLED" st
@@ -110,6 +123,14 @@ create_v2() {
     jq --arg id "$POLICY_V2_ID" '. + {id: $id}' "${RULES_DIR}/v2_action_policy.json" > "$pol"
     jq --arg id "$RULE_V2_ID" --argjson en "$en" '. + {id: $id, enabled: $en}' "${RULES_DIR}/v2_rule.json" > "$rule"
     upsert_v2 /api/alerting/v2/action_policies "$POLICY_V2_ID" "$pol"
+    if [[ "$RESET_ALERTS" == 1 ]]; then
+        # 無効のルールで置換 → 既存アラートを削除 → 本来の状態(en)で置換、の順にする(削除中に新しいアラートを出さないため)
+        local rule_off; rule_off=$(mktemp)
+        jq '.enabled = false' "$rule" > "$rule_off"
+        upsert_v2 /api/alerting/v2/rules "$RULE_V2_ID" "$rule_off"
+        rm -f "$rule_off"
+        reset_v2_alerts
+    fi
     upsert_v2 /api/alerting/v2/rules "$RULE_V2_ID" "$rule"
     rm -f "$pol" "$rule"
 }

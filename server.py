@@ -26,6 +26,7 @@ logging.basicConfig(
 )
 
 start_time = time.time()
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # --- 共有トークン認証(任意) ---------------------------------------------
 # 環境変数 APPROVAL_TOKEN を設定したときだけ有効(未設定なら従来どおり認証なし)。
@@ -264,7 +265,7 @@ async def remediate_service(req: ServiceRequest):
 
         process = subprocess.Popen(
             command,
-            cwd="/home/elastic/workshop-scripts",
+            cwd=APP_DIR,  # server.py のあるディレクトリ(リポジトリ直下。generate.py が読む control.json と同じ場所)
             stdout=log_file,
             stderr=subprocess.STDOUT,
             start_new_session=True
