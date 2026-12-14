@@ -1,5 +1,5 @@
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from html import escape
 import json
@@ -26,6 +26,28 @@ logging.basicConfig(
 )
 
 start_time = time.time()
+
+# --- 共有トークン認証(任意) ---------------------------------------------
+# 環境変数 APPROVAL_TOKEN を設定したときだけ有効(未設定なら従来どおり認証なし)。
+# 受け付ける方法: ヘッダ X-Auth-Token / Cookie auth_token / クエリ ?token=(初回アクセス時に Cookie 化)。
+# /health は常に認証なし(死活監視用)。Workflow からは X-Auth-Token ヘッダ、ブラウザは /approval?token=... で開く。
+APPROVAL_TOKEN = os.environ.get("APPROVAL_TOKEN", "").strip()
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    if not APPROVAL_TOKEN or request.url.path == "/health":
+        return await call_next(request)
+    q = request.query_params.get("token", "")
+    candidates = (request.headers.get("x-auth-token", ""), request.cookies.get("auth_token", ""), q)
+    if not any(c and secrets.compare_digest(c, APPROVAL_TOKEN) for c in candidates):
+        logging.warning(f"[AUTH] rejected {request.method} {request.url.path} from {request.client.host if request.client else '?'}")
+        return JSONResponse({"success": False, "error": "unauthorized"}, status_code=401)
+    response = await call_next(request)
+    if q and secrets.compare_digest(q, APPROVAL_TOKEN):
+        response.set_cookie("auth_token", APPROVAL_TOKEN, httponly=True, samesite="lax")
+    return response
+
 
 
 def resume_workflow(execution_id: str, input_data: dict) -> dict:

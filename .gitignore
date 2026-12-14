@@ -4,3 +4,9 @@ control.json
 control.json.tmp
 logs/
 *.log
+# GCP / deploy
+gcp/.terraform/
+gcp/*.tfstate
+gcp/*.tfstate.*
+gcp/*.tfvars
+deploy/rendered/

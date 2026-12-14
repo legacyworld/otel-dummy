@@ -1,0 +1,25 @@
+# systemd unit: start.sh(generate.py + 承認UI + ルール/過去事例/エージェント作成)を常駐させる。
+# start.sh は nohup でバックグラウンド起動して終了するため oneshot + RemainAfterExit とし、
+# 停止時は stop.sh が PID ファイルから止める。接続設定・APPROVAL_TOKEN は /opt/otel-dummy/.env(lib/env.sh が読む)。
+[Unit]
+Description=otel-dummy (generate.py + approval UI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=otel
+Group=otel
+WorkingDirectory=/opt/otel-dummy
+Environment=PYTHON=/opt/otel-dummy/.venv/bin/python3
+Environment=RULE_MODE=auto
+ExecStart=/opt/otel-dummy/start.sh
+ExecStop=/opt/otel-dummy/stop.sh
+# create_rule.sh のリトライ等で時間がかかることがある
+TimeoutStartSec=600
+# nohup 起動した子プロセスが ExecStart 終了後も残るよう、cgroup 全体は停止時にまとめて止める
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
