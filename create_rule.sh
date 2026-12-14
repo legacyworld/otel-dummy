@@ -1,236 +1,144 @@
-
 #!/bin/bash
+# アラートルール「Service latency change detection」を作成する(冪等)。
+#
+#   RULE_MODE=auto(既定)  Kibana が新しい Rules API(/api/alerting/v2)を持っていれば v2、無ければ classic
+#   RULE_MODE=v2          Universal Rule(v2)で作成: ルール + アクションポリシー(宛先=Workflow)
+#   RULE_MODE=classic     従来の .es-query ルール(Workflow system connector 付き)で作成
+#
+# v2 で作成するときは、同名のクラシックルールとそのアラートを先に削除する(CLEANUP_CLASSIC=0 で抑止)。
+#   DRY_RUN=1   何も変更せず、実行する内容だけ表示する
+#   RULE_ENABLED=true|false  ルールの有効/無効を指定する。未指定なら、新規作成は false(Instruqt のチャレンジで有効化する運用に合わせている)、
+#                            既存ルールの更新時は現在の状態を維持する
+# 接続設定は lib/env.sh が環境(Instruqt / 通常の Elastic Cloud)に応じて自動で読み込む。
 set -Eeuo pipefail
 
-# ============================================================
-# Configuration
-# ============================================================
-
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RULE_NAME="Elasticsearch query rule"
+RULES_DIR="${DIR}/rules"
+RULE_MODE="${RULE_MODE:-auto}"
+CLEANUP_CLASSIC="${CLEANUP_CLASSIC:-1}"
+DRY_RUN="${DRY_RUN:-0}"
+RULE_ENABLED="${RULE_ENABLED:-}"   # 空: 新規は false、既存ルールは現在の有効状態を維持
+RULE_V2_ID="${RULE_V2_ID:-service-latency-change-detection}"
+POLICY_V2_ID="${POLICY_V2_ID:-service-latency-change-rca-workflow}"
 MAX_RETRIES=5
 RETRY_INTERVAL=5
-
 LOG_FILE="${LOG_FILE:-${DIR}/create_rule.log}"
 
-# ============================================================
-# Logging
-# ============================================================
-
 exec > >(tee -a "$LOG_FILE") 2>&1
-
-log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"
-}
-
-# ============================================================
-# Load environment
-# ============================================================
-
-. "${DIR}/lib/env.sh"
-
-RULE_API="${KIBANA_URL}/api/alerting/rule"
-FIND_API="${KIBANA_URL}/api/alerting/rules/_find"
-
-log "[INFO] Kibana URL: $KIBANA_URL (profile: $ENV_PROFILE)"
-
-# ============================================================
-# Dependencies
-# ============================================================
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
 for cmd in curl jq; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        log "[ERROR] Required command not found: $cmd"
-        exit 1
-    fi
+    command -v "$cmd" >/dev/null 2>&1 || { log "[ERROR] Required command not found: $cmd"; exit 1; }
 done
 
-# ============================================================
-# Temporary files
-# ============================================================
+. "${DIR}/lib/env.sh"
+log "[INFO] Kibana URL: $KIBANA_URL (profile: $ENV_PROFILE, dry-run: $DRY_RUN)"
 
+RULE_NAME="$(jq -r '.name' "${RULES_DIR}/classic_rule.json")"
 RESPONSE_FILE=$(mktemp)
 trap 'rm -f "$RESPONSE_FILE"' EXIT
 
-# ============================================================
-# HTTP headers
-# ============================================================
-
-HEADERS=(
-    -H "Authorization: ${AUTH_HEADER}"
-    -H "kbn-xsrf: true"
-    -H "Content-Type: application/json"
-)
-
-# ============================================================
-# Rule payload
-# ============================================================
-
-PAYLOAD=$(cat <<'JSON'
-{
-  "name": "Service latency change detection",
-  "rule_type_id": ".es-query",
-  "consumer": "alerts",
-  "enabled": false,
-  "tags": [],
-  "schedule": {
-    "interval": "2h"
-  },
-  "actions": [
-    {
-      "id": "system-connector-.workflows",
-      "group": "query matched",
-      "params": {
-        "subActionParams": {
-          "workflowId": "alert-infra-check-and-root-cause-investigation",
-          "summaryMode": true,
-          "alertStates": {
-            "new": true,
-            "ongoing": false,
-            "recovered": false
-          }
-        },
-        "subAction": "run"
-      }
-    }
-  ],
-  "params": {
-    "searchType": "esqlQuery",
-    "timeWindowSize": 50,
-    "timeWindowUnit": "m",
-    "threshold": [0],
-    "thresholdComparator": ">",
-    "size": 100,
-    "esqlQuery": {
-      "esql": "FROM traces-generic.otel-default\n| WHERE service.name IS NOT NULL AND processor.event == \"transaction\" AND @timestamp > NOW() - 1h\n| STATS avg_duration = AVG(transaction.duration.us) BY service.name, bucket = BUCKET(@timestamp, 1 minute)\n| CHANGE_POINT avg_duration ON bucket BY service.name\n| WHERE type IS NOT NULL\n| KEEP service.name, bucket, avg_duration, type, pvalue"
-    },
-    "aggType": "count",
-    "groupBy": "row",
-    "termSize": 5,
-    "sourceFields": [],
-    "timeField": "@timestamp",
-    "excludeHitsFromPreviousRun": true
-  },
-  "alert_delay": {
-    "active": 1
-  }
+# HTTP ヘルパ: http <kibana|es> <METHOD> <URL> [JSON本文ファイル]  -> ステータスを echo、本文は $RESPONSE_FILE
+http() {
+    local kind="$1" method="$2" url="$3" body="${4:-}" extra=()
+    [[ "$kind" == kibana ]] && extra=(-H "kbn-xsrf: true")
+    [[ -n "$body" ]] && extra+=(--data-binary "@${body}")
+    curl -sS --connect-timeout 10 --max-time 60 -X "$method" \
+        -H "Authorization: ${AUTH_HEADER}" -H "Content-Type: application/json" \
+        "${extra[@]}" -o "$RESPONSE_FILE" -w '%{http_code}' "$url" || echo "000"
 }
-JSON
-)
+is2xx() { [[ "$1" =~ ^2[0-9][0-9]$ ]]; }
 
-# ============================================================
-# Check existing rule
-# ============================================================
+# ------------------------------------------------------------
+# モード判定
+# ------------------------------------------------------------
+if [[ "$RULE_MODE" == auto ]]; then
+    st=$(http kibana GET "${KIBANA_URL}/api/alerting/v2/rules?per_page=1")
+    if is2xx "$st"; then RULE_MODE=v2; else RULE_MODE=classic; fi
+    log "[INFO] auto-detect: /api/alerting/v2/rules -> HTTP ${st}; mode=${RULE_MODE}"
+fi
 
-check_existing_rule() {
-
-    log "[INFO] Checking existing rule..."
-
-    local status
-    local curl_rc=0
-
-    status=$(curl -sS \
-        --connect-timeout 10 \
-        --max-time 30 \
-        --retry 2 \
-        --retry-all-errors \
-        "${HEADERS[@]}" \
-        --get \
-        --data-urlencode "search=${RULE_NAME}" \
-        --data-urlencode "search_fields=name" \
-        --data-urlencode "per_page=100" \
-        -o "$RESPONSE_FILE" \
-        -w '%{http_code}' \
-        "$FIND_API") || curl_rc=$?
-
-    if [[ "$curl_rc" -ne 0 || "$status" != "200" ]]; then
-        log "[WARN] Rule search failed. HTTP=$status curl=$curl_rc"
-        return 2
-    fi
-
-    if jq -e --arg name "$RULE_NAME" \
-        '.data[]? | select(.name == $name)' \
-        "$RESPONSE_FILE" >/dev/null; then
-
-        log "[INFO] Rule already exists. Skipping creation."
-        jq --arg name "$RULE_NAME" \
-            '.data[] | select(.name == $name) | {id, name, enabled}' \
-            "$RESPONSE_FILE"
-
-        return 0
-    fi
-
-    return 1
+# ------------------------------------------------------------
+# クラシックルールとそのアラートの削除(v2 へ移行する前の掃除)
+# ------------------------------------------------------------
+cleanup_classic() {
+    local st ids id
+    st=$(http kibana GET "${KIBANA_URL}/api/alerting/rules/_find?per_page=100&search_fields=name&search=$(jq -rn --arg n "$RULE_NAME" '$n|@uri')")
+    is2xx "$st" || { log "[WARN] classic rule search failed (HTTP $st); skip cleanup"; return 0; }
+    ids=$(jq -r --arg n "$RULE_NAME" '.data[]? | select(.name == $n) | .id' "$RESPONSE_FILE")
+    [[ -z "$ids" ]] && { log "[INFO] no classic rule named '${RULE_NAME}'"; return 0; }
+    for id in $ids; do
+        local cnt
+        st=$(http es POST "${ES_URL}/.alerts-*/_count" <(jq -n --arg id "$id" '{query:{term:{"kibana.alert.rule.uuid":$id}}}'))
+        cnt=$(jq -r '.count // "?"' "$RESPONSE_FILE")
+        log "[INFO] classic rule ${id}: ${cnt} alert(s)"
+        if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would delete classic rule ${id} and its alerts"; continue; fi
+        st=$(http kibana DELETE "${KIBANA_URL}/api/alerting/rule/${id}")
+        is2xx "$st" && log "[INFO] deleted classic rule ${id}" || { log "[ERROR] delete classic rule failed (HTTP $st)"; cat "$RESPONSE_FILE"; echo; return 1; }
+        st=$(http es POST "${ES_URL}/.alerts-*/_delete_by_query?conflicts=proceed&refresh=true" <(jq -n --arg id "$id" '{query:{term:{"kibana.alert.rule.uuid":$id}}}'))
+        if is2xx "$st"; then log "[INFO] deleted $(jq -r '.deleted' "$RESPONSE_FILE") alert doc(s)"
+        else log "[WARN] alert deletion failed (HTTP $st): $(head -c 300 "$RESPONSE_FILE")"; fi
+    done
 }
 
-# ============================================================
-# Create rule with retry
-# ============================================================
-
-for attempt in $(seq 1 "$MAX_RETRIES"); do
-
-    log "[INFO] Attempt $attempt/$MAX_RETRIES"
-
-    # Check before every POST to avoid duplicate creation
-    existing_result=0
-    check_existing_rule || existing_result=$?
-
-    case "$existing_result" in
-        0)
-            log "[SUCCESS] Rule is already configured."
-            exit 0
-            ;;
-        1)
-            ;;
-        *)
-            log "[WARN] Cannot verify existing rule."
-            ;;
-    esac
-
-    log "[INFO] Creating alert rule..."
-
-    curl_rc=0
-
-    HTTP_STATUS=$(curl -sS \
-        --connect-timeout 10 \
-        --max-time 60 \
-        "${HEADERS[@]}" \
-        -X POST \
-        -d "$PAYLOAD" \
-        -o "$RESPONSE_FILE" \
-        -w '%{http_code}' \
-        "$RULE_API") || curl_rc=$?
-
-    if [[ "$curl_rc" -eq 0 && "$HTTP_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-
-        log "[SUCCESS] Alert rule created successfully."
-
-        jq '{id, name, enabled, rule_type_id, schedule}' \
-            "$RESPONSE_FILE"
-
-        exit 0
+# ------------------------------------------------------------
+# v2: アクションポリシー + ルール(POST、既存(409)なら PUT で置換)
+# ------------------------------------------------------------
+upsert_v2() {  # upsert_v2 <path> <id> <body-file>
+    local path="$1" id="$2" body="$3" st
+    if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would POST/PUT ${path} (id=${id})"; return 0; fi
+    st=$(http kibana POST "${KIBANA_URL}${path}" "$body")
+    if [[ "$st" == 409 ]]; then
+        log "[INFO] ${path}/${id} exists; replacing (PUT)"
+        local put_body; put_body=$(mktemp)
+        jq 'del(.id)' "$body" > "$put_body"   # PUT は id をパスで指定する(本文に id があると 400)
+        st=$(http kibana PUT "${KIBANA_URL}${path}/${id}" "$put_body")
+        rm -f "$put_body"
     fi
+    if ! is2xx "$st"; then log "[ERROR] ${path} failed (HTTP $st)"; cat "$RESPONSE_FILE"; echo; return 1; fi
+    log "[SUCCESS] ${path}/${id}"
+}
 
-    log "[WARN] Creation failed. HTTP=$HTTP_STATUS curl=$curl_rc"
-    cat "$RESPONSE_FILE"
-    echo
-
-    # Do not retry permanent client errors
-    if [[ "$curl_rc" -eq 0 &&
-          "$HTTP_STATUS" =~ ^4[0-9][0-9]$ &&
-          "$HTTP_STATUS" != "429" ]]; then
-
-        log "[ERROR] Permanent HTTP error. Stopping."
-        exit 1
+create_v2() {
+    [[ "$CLEANUP_CLASSIC" == 1 ]] && cleanup_classic
+    local pol rule en="$RULE_ENABLED" st
+    if [[ -z "$en" ]]; then
+        st=$(http kibana GET "${KIBANA_URL}/api/alerting/v2/rules/${RULE_V2_ID}")
+        if is2xx "$st"; then en=$(jq -r '.enabled' "$RESPONSE_FILE"); else en=false; fi
     fi
+    pol=$(mktemp); rule=$(mktemp)
+    jq --arg id "$POLICY_V2_ID" '. + {id: $id}' "${RULES_DIR}/v2_action_policy.json" > "$pol"
+    jq --arg id "$RULE_V2_ID" --argjson en "$en" '. + {id: $id, enabled: $en}' "${RULES_DIR}/v2_rule.json" > "$rule"
+    upsert_v2 /api/alerting/v2/action_policies "$POLICY_V2_ID" "$pol"
+    upsert_v2 /api/alerting/v2/rules "$RULE_V2_ID" "$rule"
+    rm -f "$pol" "$rule"
+}
 
-    if [[ "$attempt" -lt "$MAX_RETRIES" ]]; then
-        WAIT=$((RETRY_INTERVAL * attempt))
-        log "[INFO] Retrying in ${WAIT} seconds..."
-        sleep "$WAIT"
-    fi
+# ------------------------------------------------------------
+# classic: 従来の .es-query ルール(同名があればスキップ)
+# ------------------------------------------------------------
+create_classic() {
+    local st attempt payload
+    payload=$(jq --argjson en "${RULE_ENABLED:-false}" '.enabled = $en' "${RULES_DIR}/classic_rule.json")
+    for attempt in $(seq 1 "$MAX_RETRIES"); do
+        log "[INFO] classic: attempt ${attempt}/${MAX_RETRIES}"
+        st=$(http kibana GET "${KIBANA_URL}/api/alerting/rules/_find?per_page=100&search_fields=name&search=$(jq -rn --arg n "$RULE_NAME" '$n|@uri')")
+        if is2xx "$st" && jq -e --arg n "$RULE_NAME" '.data[]? | select(.name == $n)' "$RESPONSE_FILE" >/dev/null; then
+            log "[SUCCESS] classic rule '${RULE_NAME}' already exists; skip"
+            return 0
+        fi
+        if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would create classic rule"; return 0; fi
+        st=$(http kibana POST "${KIBANA_URL}/api/alerting/rule" <(printf '%s' "$payload"))
+        if is2xx "$st"; then log "[SUCCESS] classic rule created"; jq '{id, name, enabled, rule_type_id, schedule}' "$RESPONSE_FILE"; return 0; fi
+        log "[WARN] creation failed (HTTP $st)"; cat "$RESPONSE_FILE"; echo
+        [[ "$st" =~ ^4[0-9][0-9]$ && "$st" != 429 ]] && { log "[ERROR] permanent HTTP error"; return 1; }
+        [[ "$attempt" -lt "$MAX_RETRIES" ]] && sleep $((RETRY_INTERVAL * attempt))
+    done
+    log "[ERROR] failed after ${MAX_RETRIES} attempts"; return 1
+}
 
-done
-
-log "[ERROR] Failed to create alert rule after $MAX_RETRIES attempts."
-exit 1
+case "$RULE_MODE" in
+    v2) create_v2 ;;
+    classic) create_classic ;;
+    *) log "[ERROR] unknown RULE_MODE: ${RULE_MODE}"; exit 1 ;;
+esac

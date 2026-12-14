@@ -35,5 +35,6 @@ for _ in $(seq 1 60); do [[ -f "$ENV_FILE" ]] && break; sleep 5; done
 
 # --- 起動(generate.py / 承認UI / ルール / 過去事例 / エージェント)
 log "starting start.sh"
-runuser -u elastic -- env PYTHON="$PYTHON" INSTALL_DEPS=1 bash "$CLONE_DIR/start.sh"
+# Instruqt の Kibana は古く Universal Rule(v2)が使えないため、クラシックルールに固定する
+runuser -u elastic -- env PYTHON="$PYTHON" INSTALL_DEPS=1 RULE_MODE=classic bash "$CLONE_DIR/start.sh"
 log "done (logs: $CLONE_DIR/logs/)"

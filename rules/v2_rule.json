@@ -1,0 +1,38 @@
+{
+  "kind": "alert",
+  "metadata": {
+    "name": "Service latency change detection",
+    "description": "Detect latency change points per service (CHANGE_POINT on avg transaction duration)",
+    "routing_tags": [
+      "otel-dummy-latency"
+    ]
+  },
+  "query": {
+    "base": "FROM traces-generic.otel-default\n| WHERE service.name IS NOT NULL AND processor.event == \"transaction\"\n| STATS avg_duration = AVG(transaction.duration.us) BY service.name, bucket = BUCKET(@timestamp, 1 minute)\n| CHANGE_POINT avg_duration ON bucket BY service.name",
+    "breach": {
+      "segment": "| WHERE type IS NOT NULL"
+    }
+  },
+  "schedule": {
+    "every": "2h",
+    "lookback": "1h"
+  },
+  "time_field": "@timestamp",
+  "grouping": {
+    "fields": [
+      "service.name"
+    ]
+  },
+  "no_data": {
+    "strategy": "ignore"
+  },
+  "recovery": {
+    "strategy": "no_breach"
+  },
+  "state_transition": {
+    "pending": {
+      "count": 0
+    }
+  },
+  "enabled": false
+}

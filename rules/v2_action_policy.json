@@ -1,0 +1,10 @@
+{
+  "name": "Service latency change -> RCA workflow",
+  "description": "Run the infra-check / root-cause investigation workflow when a latency change is detected",
+  "destinations": [
+    { "type": "workflow", "id": "alert-infra-check-and-root-cause-investigation" }
+  ],
+  "matcher": { "tags": ["otel-dummy-latency"] },
+  "grouping": { "mode": "per_alert" },
+  "throttle": { "strategy": "on_status_change" }
+}
