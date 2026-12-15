@@ -6,7 +6,7 @@ logs/
 *.log
 # GCP / deploy
 gcp/.terraform/
-gcp/*.tfstate
-gcp/*.tfstate.*
+*.tfstate
+*.tfstate.*
 gcp/*.tfvars
 deploy/rendered/
