@@ -8,7 +8,7 @@ Elastic Cloud の Workflow から呼べるようにする。
 - `deploy/setup_vm.sh` … VM 上の初期設定(専用ユーザー `otel`、`/opt/otel-dummy`、venv、systemd)
 - `deploy/otel-dummy.service` … `start.sh` / `stop.sh` を呼ぶ systemd ユニット
 - `deploy/render_workflows.sh` … `RCA*.yml` の `host-1:3000` を VM の外部IPに、`X-Auth-Token` ヘッダ付きで変換
-- 認証: `.env` の `APPROVAL_TOKEN` を設定したときだけ `server.py` が検証(未設定=従来どおり認証なし)
+- 認証: `.env` の `APPROVAL_TOKEN` を設定したときだけ `server.py` が検証(未設定=従来どおり認証なし)。ブラウザ用の `/` `/approval` と `/health` は常に認証なし
 
 ## 1. .env を用意(ローカル)
 ```bash
@@ -55,7 +55,9 @@ venv に fastapi / uvicorn を入れて `otel-dummy.service` を enable --now �
 ./deploy/render_workflows.sh        # .env の APPROVAL_BASE_URL / APPROVAL_TOKEN を使用 -> deploy/rendered/*.yml
 ```
 `deploy/rendered/` の YAML を Kibana の Workflows に登録する(トークンを含むためコミット不可・gitignore 済み)。
-承認画面はブラウザで `http://<外部IP>:3000/approval?token=<APPROVAL_TOKEN>` を一度開く(以降は Cookie)。
+承認画面はブラウザで `http://<外部IP>:3000/approval` を開く(トークン不要)。
+トークンが必要なのは Workflow が呼ぶ API(`/approval_requests` `/remediate_service` `/scale_service`)だけ。
+手順5〜6は `deploy/register_workflows.sh` で自動化できる(Kibana の Workflow をレンダリング済み YAML で更新)。
 
 ## 運用
 ```bash

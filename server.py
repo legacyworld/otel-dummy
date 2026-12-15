@@ -31,13 +31,15 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # --- 共有トークン認証(任意) ---------------------------------------------
 # 環境変数 APPROVAL_TOKEN を設定したときだけ有効(未設定なら従来どおり認証なし)。
 # 受け付ける方法: ヘッダ X-Auth-Token / Cookie auth_token / クエリ ?token=(初回アクセス時に Cookie 化)。
-# /health は常に認証なし(死活監視用)。Workflow からは X-Auth-Token ヘッダ、ブラウザは /approval?token=... で開く。
+# 認証なしで開けるのはブラウザ用の画面(/, /approval の表示と承認ボタン)と /health(死活監視用)だけ。
+# Workflow が呼ぶ API(/approval_requests, /remediate_service, /scale_service)は X-Auth-Token ヘッダが必要。
 APPROVAL_TOKEN = os.environ.get("APPROVAL_TOKEN", "").strip()
+PUBLIC_PATHS = {"/", "/approval", "/health"}
 
 
 @app.middleware("http")
 async def require_token(request: Request, call_next):
-    if not APPROVAL_TOKEN or request.url.path == "/health":
+    if not APPROVAL_TOKEN or request.url.path in PUBLIC_PATHS:
         return await call_next(request)
     q = request.query_params.get("token", "")
     candidates = (request.headers.get("x-auth-token", ""), request.cookies.get("auth_token", ""), q)

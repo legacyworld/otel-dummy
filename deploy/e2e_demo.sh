@@ -3,9 +3,10 @@
 #   1. terraform apply        VM 作成
 #   2. .env を VM へ scp       (APPROVAL_BASE_URL を付与したコピーを送る。ローカル .env は変更しない)
 #   3. VM 上で git clone + deploy/setup_vm.sh
-#   4. アラートルールを無効化(create_rule.sh RULE_ENABLED=false)
-#   5. generate.py の履歴投入完了を待つ(= データ投入)
-#   6. Redis の CPU 負荷を 80% に上げる(cpu_load.py)
+#   4. Workflow を Kibana に登録(承認UIのアドレスとトークンを反映)
+#   5. アラートルールを無効化(create_rule.sh RULE_ENABLED=false)
+#   6. generate.py の履歴投入完了を待つ(= データ投入)
+#   7. Redis の CPU 負荷を 80% に上げる(cpu_load.py)
 #
 # 使い方: deploy/e2e_demo.sh
 # 環境変数:
@@ -45,12 +46,12 @@ git ls-remote --exit-code --heads "${REPO_URL}" "${REPO_REF}" >/dev/null 2>&1 \
 # ---------------- 1. terraform apply ----------------
 cd "${DIR}/gcp"
 if [ "${SKIP_TERRAFORM}" != 1 ]; then
-  log "1/6 terraform apply"
+  log "1/7 terraform apply"
   terraform init -input=false >/dev/null
   if [ "${AUTO_APPROVE}" = 1 ]; then terraform apply -input=false -auto-approve
   else terraform apply -input=false; fi
 else
-  log "1/6 terraform apply: skip"
+  log "1/7 terraform apply: skip"
 fi
 VM_NAME="$(terraform output -raw instance_name)"
 APPROVAL_URL="$(terraform output -raw approval_ui_url)"
@@ -62,14 +63,14 @@ cd "${DIR}"
 vm_ssh() { ${SSH_CMD} --quiet --command "$1"; }
 
 # ---------------- 2. .env 送付 ----------------
-log "2/6 VM(${VM_NAME})の SSH 待ち"
+log "2/7 VM(${VM_NAME})の SSH 待ち"
 for i in $(seq 1 30); do
   vm_ssh 'true' >/dev/null 2>&1 && break
   [ "$i" = 30 ] && die "SSH できません(IAP / 起動待ちタイムアウト)"
   sleep 10
 done
 
-log "2/6 .env を VM へ送付(APPROVAL_BASE_URL=${APPROVAL_URL})"
+log "2/7 .env を VM へ送付(APPROVAL_BASE_URL=${APPROVAL_URL})"
 TMP_ENV_DIR="$(mktemp -d)"; trap 'rm -rf "${TMP_ENV_DIR}"' EXIT
 { grep -v '^APPROVAL_BASE_URL=' "${DIR}/.env"; echo "APPROVAL_BASE_URL=${APPROVAL_URL}"; } > "${TMP_ENV_DIR}/.env"
 chmod 600 "${TMP_ENV_DIR}/.env"
@@ -77,7 +78,7 @@ chmod 600 "${TMP_ENV_DIR}/.env"
 ( cd "${TMP_ENV_DIR}" && ${SCP_CMD} --quiet )
 
 # ---------------- 3. git clone + setup_vm.sh ----------------
-log "3/6 git clone + setup_vm.sh (ref=${REPO_REF})"
+log "3/7 git clone + setup_vm.sh (ref=${REPO_REF})"
 vm_ssh "set -e
   if [ -d ${APP_DIR}/.git ]; then
     # 実行前に最新化する(古い setup_vm.sh が自分自身を pull で書き換えながら走るのを避ける)
@@ -89,14 +90,18 @@ vm_ssh "set -e
   fi
   sudo REPO_URL='${REPO_URL}' REPO_REF='${REPO_REF}' bash ${APP_DIR}/deploy/setup_vm.sh"
 
-# ---------------- 4. ルール無効化 ----------------
-log "4/6 アラートルールを無効化"
+# ---------------- 4. Workflow 登録(承認UIのアドレス/トークンを反映) ----------------
+log "4/7 Workflow を Kibana に登録(承認UI=${APPROVAL_URL})"
+( set -a; . "${DIR}/.env"; set +a; "${DIR}/deploy/register_workflows.sh" "${APPROVAL_URL}" )
+
+# ---------------- 5. ルール無効化 ----------------
+log "5/7 アラートルールを無効化"
 # 既存アラートの削除は generate.py の再投入と競合しないよう、データ投入前のここで行う
 vm_ssh "sudo -u otel env RULE_ENABLED=false RESET_ALERTS=${RESET_ALERTS} bash ${APP_DIR}/create_rule.sh"
 
 # ---------------- 5. データ投入完了待ち ----------------
 # systemd(start.sh)が generate.py を起動済み。履歴投入後に 'live mode' が出力される
-log "5/6 データ投入(履歴)の完了待ち(最大 ${WAIT_DATA_SEC}s)"
+log "6/7 データ投入(履歴)の完了待ち(最大 ${WAIT_DATA_SEC}s)"
 vm_ssh "for i in \$(seq 1 $((WAIT_DATA_SEC / 5))); do
     grep -q 'live mode' ${APP_DIR}/logs/generate.log 2>/dev/null && { echo ready; exit 0; }
     kill -0 \$(cat ${APP_DIR}/logs/generate.pid 2>/dev/null) 2>/dev/null || { echo 'generate.py is not running'; tail -n 30 ${APP_DIR}/logs/generate.log; exit 1; }
@@ -105,13 +110,13 @@ vm_ssh "for i in \$(seq 1 $((WAIT_DATA_SEC / 5))); do
   echo timeout; tail -n 30 ${APP_DIR}/logs/generate.log; exit 1"
 
 # ---------------- 6. Redis CPU 負荷 ----------------
-log "6/6 Redis CPU 負荷 ${CPU_PERCENT}%"
+log "7/7 Redis CPU 負荷 ${CPU_PERCENT}%"
 vm_ssh "cd ${APP_DIR} && sudo -u otel ${APP_DIR}/.venv/bin/python3 cpu_load.py start redis ${CPU_PERCENT} && sudo -u otel ${APP_DIR}/.venv/bin/python3 cpu_load.py status"
 
 log "完了"
 cat <<EOF
 
-  承認UI : ${APPROVAL_URL}/approval?token=<APPROVAL_TOKEN>
+  承認UI : ${APPROVAL_URL}/approval   (ブラウザはトークン不要)
   ルール : 無効化済み(Kibana で有効化すると発報します)
   負荷停止: ${SSH_CMD} --command "cd ${APP_DIR} && sudo -u otel .venv/bin/python3 cpu_load.py stop"
   片付け : (cd gcp && terraform destroy)
