@@ -20,7 +20,13 @@ python3 -c 'import ensurepip' 2>/dev/null || need+=(python3-venv)
 for c in jq curl git; do command -v "$c" >/dev/null || need+=("$c"); done
 if [ "${#need[@]}" -gt 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq && apt-get install -y -qq "${need[@]}"
+  # 起動直後は unattended-upgrades 等が apt のロックを持っているので、解放を待つ(最大10分)
+  for _ in $(seq 1 120); do
+    pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null || break
+    echo "waiting for other apt/dpkg process ..."; sleep 5
+  done
+  apt-get -o DPkg::Lock::Timeout=300 update -qq
+  apt-get -o DPkg::Lock::Timeout=300 install -y -qq "${need[@]}"
 fi
 
 id otel >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin otel
@@ -32,6 +38,7 @@ fi
 install -m 600 -o otel -g otel "${ENV_SRC}" "${APP_DIR}/.env" && rm -f "${ENV_SRC}"
 
 # 前回失敗して pip の無い venv が残っていたら作り直す
+python3 -c 'import ensurepip' || { echo "ERROR: python3-venv のインストールに失敗しました" >&2; exit 1; }
 [ -x "${APP_DIR}/.venv/bin/pip" ] || { rm -rf "${APP_DIR}/.venv"; python3 -m venv "${APP_DIR}/.venv"; }
 "${APP_DIR}/.venv/bin/pip" install --disable-pip-version-check -q fastapi uvicorn
 chown -R otel:otel "${APP_DIR}"
