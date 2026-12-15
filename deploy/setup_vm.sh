@@ -22,7 +22,7 @@ if [ "${#need[@]}" -gt 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
   # 起動直後は unattended-upgrades 等が apt のロックを持っているので、解放を待つ(最大10分)
   for _ in $(seq 1 120); do
-    pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null || break
+    pgrep -x 'apt|apt-get|dpkg' >/dev/null || break
     echo "waiting for other apt/dpkg process ..."; sleep 5
   done
   apt-get -o DPkg::Lock::Timeout=300 update -qq
