@@ -14,6 +14,15 @@ for k in ELASTIC_URL KIBANA_URL ELASTIC_API_KEY APPROVAL_TOKEN; do
   grep -q "^${k}=" "${ENV_SRC}" || { echo "ERROR: ${ENV_SRC} に ${k} がありません" >&2; exit 1; }
 done
 
+# 必要パッケージ(Ubuntu 標準イメージには python3-venv / jq が無い)
+need=()
+python3 -c 'import ensurepip' 2>/dev/null || need+=(python3-venv)
+for c in jq curl git; do command -v "$c" >/dev/null || need+=("$c"); done
+if [ "${#need[@]}" -gt 0 ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq && apt-get install -y -qq "${need[@]}"
+fi
+
 id otel >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin otel
 if [ -d "${APP_DIR}/.git" ]; then
   git -c safe.directory="${APP_DIR}" -C "${APP_DIR}" pull --ff-only
@@ -22,7 +31,8 @@ else
 fi
 install -m 600 -o otel -g otel "${ENV_SRC}" "${APP_DIR}/.env" && rm -f "${ENV_SRC}"
 
-[ -d "${APP_DIR}/.venv" ] || python3 -m venv "${APP_DIR}/.venv"
+# 前回失敗して pip の無い venv が残っていたら作り直す
+[ -x "${APP_DIR}/.venv/bin/pip" ] || { rm -rf "${APP_DIR}/.venv"; python3 -m venv "${APP_DIR}/.venv"; }
 "${APP_DIR}/.venv/bin/pip" install --disable-pip-version-check -q fastapi uvicorn
 chown -R otel:otel "${APP_DIR}"
 
