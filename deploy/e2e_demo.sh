@@ -79,7 +79,14 @@ chmod 600 "${TMP_ENV_DIR}/.env"
 # ---------------- 3. git clone + setup_vm.sh ----------------
 log "3/6 git clone + setup_vm.sh (ref=${REPO_REF})"
 vm_ssh "set -e
-  if [ -d ${APP_DIR}/.git ]; then :; else sudo git clone --branch '${REPO_REF}' '${REPO_URL}' ${APP_DIR}; fi
+  if [ -d ${APP_DIR}/.git ]; then
+    # 実行前に最新化する(古い setup_vm.sh が自分自身を pull で書き換えながら走るのを避ける)
+    sudo git -c safe.directory=${APP_DIR} -C ${APP_DIR} fetch -q origin '${REPO_REF}'
+    sudo git -c safe.directory=${APP_DIR} -C ${APP_DIR} checkout -q '${REPO_REF}'
+    sudo git -c safe.directory=${APP_DIR} -C ${APP_DIR} reset -q --hard 'origin/${REPO_REF}'
+  else
+    sudo git clone --branch '${REPO_REF}' '${REPO_URL}' ${APP_DIR}
+  fi
   sudo REPO_URL='${REPO_URL}' REPO_REF='${REPO_REF}' bash ${APP_DIR}/deploy/setup_vm.sh"
 
 # ---------------- 4. ルール無効化 ----------------
