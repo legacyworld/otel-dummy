@@ -5,6 +5,6 @@
     { "type": "workflow", "id": "alert-infra-check-and-root-cause-investigation" }
   ],
   "matcher": { "tags": ["otel-dummy-latency"] },
-  "grouping": { "mode": "per_alert" },
-  "throttle": { "strategy": "on_status_change" }
+  "grouping": { "mode": "all" },
+  "throttle": { "strategy": "every_time" }
 }
