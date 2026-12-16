@@ -45,9 +45,12 @@ http() {
     local kind="$1" method="$2" url="$3" body="${4:-}" extra=()
     [[ "$kind" == kibana ]] && extra=(-H "kbn-xsrf: true")
     [[ -n "$body" ]] && extra+=(--data-binary "@${body}")
-    curl -sS --connect-timeout 10 --max-time 60 -X "$method" \
+    local code
+    # curl 失敗時も -w が 000 を出力するので、二重にならないよう戻り値だけ握りつぶす
+    code=$(curl -sS --connect-timeout 10 --max-time 60 -X "$method" \
         -H "Authorization: ${AUTH_HEADER}" -H "Content-Type: application/json" \
-        "${extra[@]}" -o "$RESPONSE_FILE" -w '%{http_code}' "$url" || echo "000"
+        "${extra[@]}" -o "$RESPONSE_FILE" -w '%{http_code}' "$url" || true)
+    echo "${code:-000}"
 }
 is2xx() { [[ "$1" =~ ^2[0-9][0-9]$ ]]; }
 

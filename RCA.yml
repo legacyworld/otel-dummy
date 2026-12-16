@@ -2,6 +2,33 @@ name: Alert Infra Check and Root Cause Investigation
 
 triggers:
   - type: alert
+  # アクションポリシー(v2)経由の実行では、アラートは inputs.payload に入る。
+  # エディタの変数検証を通すため、入力スキーマをここで宣言する。
+  - type: manual
+    inputs:
+      properties:
+        payload:
+          type: object
+          properties:
+            policyId:
+              type: string
+            alerts:
+              type: array
+              items:
+                type: object
+                properties:
+                  alert_id:
+                    type: string
+                  rule_id:
+                    type: string
+                  alert_status:
+                    type: string
+                  alert_url:
+                    type: string
+                  last_event_timestamp:
+                    type: string
+                  data:
+                    type: object
 
 steps:
   - name: investigate_root_cause
@@ -12,15 +39,17 @@ steps:
         関連するインフラがどれなのかも調べてそれらのメトリクスなども合わせてチェックすること
 
         === アラート情報 ===
-        - ルール名: {{ event.rule.name }}
-        - スペースID: {{ event.spaceId }}
+        - ポリシーID: {{ inputs.payload.policyId }}
+        - スペースID: {{ workflow.spaceId }}
 
         アラート詳細:
-        {%- for alert in event.alerts -%}
-        {{ forloop.index }}. ID: {{ alert._id }}
-           Index: {{ alert._index }}
-           Timestamp: {{ alert['@timestamp'] }}
-           Kibana Alert: {{ alert.kibana.alert | json }}
+        {%- for alert in inputs.payload.alerts -%}
+        {{ forloop.index }}. ID: {{ alert.alert_id }}
+           ルールID: {{ alert.rule_id }}
+           ステータス: {{ alert.alert_status }}
+           Timestamp: {{ alert.last_event_timestamp }}
+           URL: {{ alert.alert_url }}
+           Alert data: {{ alert.data | json }}
         {%- endfor -%}
 
         上記を踏まえて、このアラートの根本原因を調査し、考えられる原因と推奨される対応策を提示してください。
