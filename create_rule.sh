@@ -87,21 +87,51 @@ cleanup_classic() {
 }
 
 # ------------------------------------------------------------
-# v2: アクションポリシー + ルール(POST、既存(409)なら PUT で置換)
+# v2: アクションポリシー + ルール(GET で存在確認 → あれば PUT、無ければ POST)
+#
+# 「POST して 409 なら PUT」にはしない。APIキー認証で POST /api/alerting/v2/action_policies が
+# 失敗(409 を含む)すると、Kibana が呼び出し元の APIキー自体を約1時間後に失効させるため
+# (repro/README.md)。同じキーを generate.py / server.py も使っているので、全体が 401 で止まる。
 # ------------------------------------------------------------
+warn_key_invalidation() {  # warn_key_invalidation <path> <method> <status>
+    [[ "$1" == */action_policies ]] || return 0
+    [[ "$AUTH_HEADER" == ApiKey* ]] || return 0
+    log "[WARN] $2 $1 が失敗しました (HTTP $3)。Kibana の不具合により、この APIキーは約60〜65分後に失効する可能性があります (repro/README.md)。"
+    log "[WARN] 1時間後以降に 401 が出たら、APIキーを再発行して .env を更新し、再起動してください。"
+}
+
 upsert_v2() {  # upsert_v2 <path> <id> <body-file>
-    local path="$1" id="$2" body="$3" st
-    if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would POST/PUT ${path} (id=${id})"; return 0; fi
-    st=$(http kibana POST "${KIBANA_URL}${path}" "$body")
-    if [[ "$st" == 409 ]]; then
+    local path="$1" id="$2" body="$3" st method put_body
+    st=$(http kibana GET "${KIBANA_URL}${path}/${id}")
+    if is2xx "$st"; then method=PUT
+    elif [[ "$st" == 404 ]]; then method=POST
+    else log "[ERROR] GET ${path}/${id} failed (HTTP $st); 存在を確認できないので作成/更新は行いません"; cat "$RESPONSE_FILE"; echo; return 1; fi
+    if [[ "$DRY_RUN" == 1 ]]; then log "[DRY-RUN] would ${method} ${path} (id=${id})"; return 0; fi
+
+    if [[ "$method" == POST ]]; then
+        log "[INFO] ${path}/${id} does not exist; creating (POST)"
+        st=$(http kibana POST "${KIBANA_URL}${path}" "$body")
+        if [[ "$st" == 409 ]]; then
+            # GET と POST の間に他者が作成した場合のみここに来る
+            warn_key_invalidation "$path" POST "$st"
+            log "[INFO] ${path}/${id} was created concurrently; replacing (PUT)"
+            method=PUT
+        fi
+    else
         log "[INFO] ${path}/${id} exists; replacing (PUT)"
-        local put_body; put_body=$(mktemp)
+    fi
+    if [[ "$method" == PUT ]]; then
+        put_body=$(mktemp)
         jq 'del(.id)' "$body" > "$put_body"   # PUT は id をパスで指定する(本文に id があると 400)
         st=$(http kibana PUT "${KIBANA_URL}${path}/${id}" "$put_body")
         rm -f "$put_body"
     fi
-    if ! is2xx "$st"; then log "[ERROR] ${path} failed (HTTP $st)"; cat "$RESPONSE_FILE"; echo; return 1; fi
-    log "[SUCCESS] ${path}/${id}"
+    if ! is2xx "$st"; then
+        log "[ERROR] ${method} ${path} failed (HTTP $st)"; cat "$RESPONSE_FILE"; echo
+        warn_key_invalidation "$path" "$method" "$st"
+        return 1
+    fi
+    log "[SUCCESS] ${path}/${id} (${method})"
 }
 
 # v2 ルールの既存アラート(.rule-events-* の type=alert)を削除する

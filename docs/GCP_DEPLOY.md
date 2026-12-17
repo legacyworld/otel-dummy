@@ -71,4 +71,5 @@ curl -s localhost:3000/health        # /health は認証なし
 - `.env` を差し替えたら `sudo systemctl restart otel-dummy`。
 - 古いアラートを消してルールを作り直す(v2 のみ): `sudo -u otel RESET_ALERTS=1 bash /opt/otel-dummy/create_rule.sh`
   (ルールを無効化 → そのルールのアラートを削除 → 元の有効/無効に戻す。`DRY_RUN=1` で事前確認できる)
+- 全プロセスが同時に 401 になったら: アクションポリシー登録の失敗による APIキー失効(Kibana の不具合。`repro/README.md`)を疑う。`grep WARN /opt/otel-dummy/create_rule.log` で確認し、APIキーを再発行して `.env` を差し替える。
 - 片付け: `cd gcp && terraform destroy`。
